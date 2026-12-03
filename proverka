@@ -3588,6 +3588,184 @@ def _порчи_форка():
     return провалов, проб
 
 
+def _порчи_спутников():
+    """Пробы на утилиты рядом с прибором: заслон на отправке, обход хуков, карта
+    ключей, учение по восстановлению.
+
+    Самопроверка мерила один файл `proverka`, и откат исправлений в утилитах
+    проходил незамеченным: 03.12 убрали отказ на сломанном сканере, ключи AWS и
+    `gzip -dc` — selftest остался 100 из 100. Утилита, которой нет рядом, —
+    «не измерено», а не «годна». Ключи для проб собираются при запуске: строка,
+    похожая на ключ, в самом репозитории остановила бы отправку на GitHub.
+    Возвращает (провалов, проб, не_измерено).
+    """
+    import gzip, random, shlex, shutil, string, tempfile
+    рядом = os.path.dirname(os.path.realpath(__file__))
+    провалов, проб, не_измерено = 0, 0, []
+    случ = random.Random()
+
+    def знаки(алфавит, n):
+        return "".join(случ.choice(алфавит) for _ in range(n))
+
+    def отметить(ок, название, ждали, получили):
+        nonlocal провалов, проб
+        проб += 1
+        провалов += 0 if ок else 1
+        print(f"  [{'поймал' if ок else 'ПРОВАЛ'}] {название:<38} "
+              f"ждали {ждали}, получили {получили}")
+
+    def утилита(имя, *нужно):
+        путь = os.path.join(рядом, имя)
+        нет = [н for н in нужно if not shutil.which(н)]
+        if not os.path.isfile(путь) or нет:
+            не_измерено.append(имя)
+            print(f"  [НЕ ИЗМЕРЕНО] {имя}: "
+                  + (f"нет рядом с прибором ({рядом})" if not os.path.isfile(путь)
+                     else f"нет {', '.join(нет)}"))
+            return None
+        return путь
+
+    def исполняемый(путь, текст):
+        with open(путь, "w", encoding="utf-8") as ф:
+            ф.write(текст)
+        os.chmod(путь, 0o755)
+
+    # 1–2. ЗАСЛОН НА ОТПРАВКЕ. Сканер, который не отработал (нет команды, убит,
+    # упал), обязан держать отправку — иначе ключ уезжает как «чисто». Турникет
+    # ищет прибор и в PATH (сервер кладёт его в /usr/local/bin) и не пропускает
+    # непонятный код. В обеих пробах есть случаи с ответом «пропустить»: проба,
+    # где всё ждёт «держать», была бы зелёной на хуке, который держит всегда.
+    хук = утилита("proverka-hook-push", "bash", "git")
+    if хук:
+        with tempfile.TemporaryDirectory() as d:
+            дом, свои = os.path.join(d, "home"), os.path.join(d, "bin")
+            for п in (os.path.join(дом, ".local", "bin"), os.path.join(дом, ".config", "gitleaks"), свои):
+                os.makedirs(п)
+            open(os.path.join(дом, ".config", "gitleaks", "gitleaks.toml"), "w").close()
+            реп = os.path.join(d, "repo")
+            subprocess.run(["git", "init", "-q", реп], capture_output=True)
+            open(os.path.join(реп, "f.txt"), "w").write("x")
+            subprocess.run(["git", "-C", реп, "add", "-A"], capture_output=True)
+            subprocess.run(["git", "-C", реп, "-c", "user.email=t@t", "-c", "user.name=t",
+                            "commit", "-qm", "x"], capture_output=True)
+            sha = subprocess.run(["git", "-C", реп, "rev-parse", "HEAD"],
+                                 capture_output=True, text=True).stdout.strip()
+            находка = '[{"RuleID":"x","File":"a","StartLine":1}]'
+
+            def толкнуть(сканер, отчёт="", прибор=None):
+                тело = "kill -9 $$" if сканер == "kill" else f"exit {сканер}"
+                исполняемый(os.path.join(дом, ".local", "bin", "gitleaks"),
+                            '#!/bin/bash\nfor a in "$@"; do [ "$prev" = "--report-path" ] && '
+                            f'printf %s {shlex.quote(отчёт)} > "$a"; prev="$a"; done\n{тело}\n')
+                кач = os.path.join(реп, CONFIG_NAME)
+                if прибор is None:
+                    if os.path.exists(кач):
+                        os.remove(кач)
+                else:
+                    open(кач, "w", encoding="utf-8").write("команды: {}\n")
+                    исполняемый(os.path.join(свои, "proverka"), f"#!/bin/bash\nexit {прибор}\n")
+                окр = dict(os.environ, HOME=дом,
+                           PATH=свои + os.pathsep + os.environ.get("PATH", ""))
+                return subprocess.run(["bash", хук], cwd=реп, env=окр, capture_output=True,
+                                      text=True, timeout=120,
+                                      input=f"refs/heads/main {sha} refs/heads/main {'0' * 40}\n"
+                                      ).returncode
+
+            случаи = [(("kill",), 1), (("127",), 1), (("2",), 1), (("1",), 1),
+                      (("1", находка), 1), (("0",), 0)]
+            плохо = [str(а[0]) for а, ж in случаи if толкнуть(*а) != ж]
+            отметить(not плохо, "заслон: сломанный сканер держит отправку",
+                     f"{len(случаи)} из {len(случаи)}",
+                     f"{len(случаи) - len(плохо)}" + (f" (мимо: {', '.join(плохо)})" if плохо else ""))
+            случаи = [(0, 0), (1, 1), (137, 1), (2, 0)]
+            плохо = [str(к) for к, ж in случаи if толкнуть("0", прибор=к) != ж]
+            отметить(not плохо, "турникет: прибор из PATH, падение держит",
+                     f"{len(случаи)} из {len(случаи)}",
+                     f"{len(случаи) - len(плохо)}" + (f" (мимо: код {', '.join(плохо)})" if плохо else ""))
+
+    # 3. ОБХОД ХУКОВ. `git push --no-verify` выключает заслон целиком; хук
+    # PreToolUse ловит обход до запуска. «-n» внутри сообщения коммита и
+    # `git log -n` — не обход: ложная блокировка учит обходить сам хук.
+    страж = утилита("proverka-git-guard")
+    if страж:
+        случаи = [("git push --no-verify origin main", 2), ("git push origin main --no-verify", 2),
+                  ("git -c core.hooksPath=/dev/null push", 2), ("cd x && git commit -an", 2),
+                  ('git commit -am "fix -n"', 0), ("git push origin main", 0), ("git log -n 5", 0)]
+        плохо = []
+        for команда, ждали in случаи:
+            р = subprocess.run([sys.executable, страж], capture_output=True, text=True, timeout=30,
+                               input=json.dumps({"tool_input": {"command": команда}}))
+            if р.returncode != ждали:
+                плохо.append(команда)
+        отметить(not плохо, "обход хуков git ловится до запуска",
+                 f"{len(случаи)} из {len(случаи)}",
+                 f"{len(случаи) - len(плохо)}" + (f" (мимо: {'; '.join(плохо)})" if плохо else ""))
+
+    # 4. КАРТА КЛЮЧЕЙ видит ключ AWS по идентификатору и не печатает значения.
+    ключи = утилита("proverka-klyuchi")
+    if ключи:
+        with tempfile.TemporaryDirectory() as d:
+            ключ = "AK" + "IA" + знаки(string.ascii_uppercase + string.digits, 16)
+            for п in ("a", "b"):
+                os.makedirs(os.path.join(d, п))
+                open(os.path.join(d, п, ".env"), "w").write(f"AWS_ACCESS_KEY_ID={ключ}\n")
+            р = subprocess.run([sys.executable, ключи], capture_output=True, text=True, timeout=120,
+                               env=dict(os.environ, PROVERKA_ROOTS=d))
+            вывод = р.stdout + р.stderr
+            видит = "ключ AWS" in вывод and "мест: 2" in вывод
+            отметить(видит and ключ not in вывод, "карта ключей: AWS виден, значение скрыто",
+                     "«ключ AWS, мест: 2» без значения",
+                     ("виден" if видит else "не виден") + (", ЗНАЧЕНИЕ В ВЫВОДЕ" if ключ in вывод else ""))
+
+    # 5. УЧЕНИЕ ПО ВОССТАНОВЛЕНИЮ на подставном docker: pg_restore требует
+    # полный поток. Битая контрольная сумма — поток полный, gzip отвечает 1:
+    # учение обязано краснеть само, не дожидаясь pg_restore. Обрезанный архив —
+    # контроль того, что подставной pg_restore вообще умеет краснеть.
+    учение = утилита("proverka-vosstanovlenie", "gzip", "bash")
+    if учение:
+        with tempfile.TemporaryDirectory() as d:
+            свои, сост, дампы = (os.path.join(d, п) for п in ("bin", "st", "dumps"))
+            for п in (свои, сост, дампы, os.path.join(d, "home")):
+                os.makedirs(п)
+            исполняемый(os.path.join(свои, "docker"), """#!/bin/bash
+case "$*" in
+  info*|rm\\ *|run\\ *|*pg_isready*|*createdb*) exit 0;;
+  *"pg_restore -l"*) cat >/dev/null; echo "1; 1259 1 TABLE public t drill"; exit 0;;
+  *pg_restore*) cat > "$FAKE_STATE/r"; tail -c 12 "$FAKE_STATE/r" | grep -q END-OF-DUMP && exit 0
+                echo "pg_restore: error: could not read from input file: end of file" >&2; exit 1;;
+  *psql*ANALYZE*) exit 0;;
+  *psql*) [ -s "$FAKE_STATE/r" ] && echo "1|$(wc -c < "$FAKE_STATE/r")" || echo "0|0"; exit 0;;
+esac
+exit 0
+""")
+            сырой = ("PGDMP\n" + "".join(f"{i} {знаки(string.ascii_letters, 40)}\n"
+                                         for i in range(3000)) + "END-OF-DUMP\n").encode()
+            целый = gzip.compress(сырой)
+            битая_сумма = bytearray(целый)
+            битая_сумма[-8] ^= 0xFF
+            имя = os.path.join(дампы, "shop_2026-01-01T000000.sql.gz")
+
+            def учить(архив):
+                open(имя, "wb").write(архив)
+                os.utime(имя)
+                for ф in os.listdir(сост):
+                    os.remove(os.path.join(сост, ф))
+                return subprocess.run(
+                    [sys.executable, учение], capture_output=True, text=True, timeout=300,
+                    env=dict(os.environ, HOME=os.path.join(d, "home"), FAKE_STATE=сост,
+                             PROVERKA_DUMPS=дампы, PROVERKA_ETALON=os.path.join(d, "e.json"),
+                             PATH=свои + os.pathsep + os.environ.get("PATH", ""))).returncode
+
+            случаи = [("целый", целый, ЗЕЛЕНО), ("битая сумма", bytes(битая_сумма), КРАСНО),
+                      ("обрезан", целый[:len(целый) * 6 // 10], КРАСНО)]
+            плохо = [н for н, а, ж in случаи if учить(а) != ж]
+            отметить(not плохо, "учение: битый архив — красное",
+                     f"{len(случаи)} из {len(случаи)}",
+                     f"{len(случаи) - len(плохо)}" + (f" (мимо: {', '.join(плохо)})" if плохо else ""))
+
+    return провалов, проб, не_измерено
+
+
 def режим_selftest():
     import tempfile
 
@@ -3879,12 +4057,21 @@ def режим_selftest():
               f"Верить его зелёному нельзя.")
         return КРАСНО
 
-    всего_проб = len(порчи) + 6 + 2 + проб_н + проб_ф
+    провалов_с, проб_с, не_измерено_с = _порчи_спутников()
+    if провалов_с:
+        print(f"\nПРИБОР НЕГОДЕН: провалов в пробах утилит {провалов_с} из {проб_с}. "
+              f"Верить его зелёному нельзя.")
+        return КРАСНО
+
+    всего_проб = len(порчи) + 6 + 2 + проб_н + проб_ф + проб_с
     # Строка счётчика в том же виде, в каком прибор читает чужие самопроверки.
     # Без неё СОБСТВЕННЫЙ `check` по этому репозиторию отвечал «счётчик
     # распознать не удалось» — прибор не знал, сколько проверок прогнал он сам.
     # Идёт ПЕРЕД итогом: CI читает итог из последней строки.
     print(f"ИТОГ: {всего_проб}/{всего_проб} проверок пройдено")
+    if не_измерено_с:
+        print(f"НЕ ПРОВЕРЕНО: утилиты не измерены — {', '.join(не_измерено_с)}")
+        return НЕ_ПРОВЕРЕНО
     print(f"Прибор годен: поймал все порчи ({всего_проб} из {всего_проб})")
     return ЗЕЛЕНО
 

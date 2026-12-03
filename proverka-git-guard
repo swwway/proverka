@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""proverka-git-guard — хук PreToolUse для Claude Code: сессия не обходит хуки git.
+
+Заслон на секреты (proverka-hook-push) живёт на стороне клиента, и одна
+команда `git push --no-verify` выключает его целиком. Человек делает это
+осознанно; сессия — потому что хук покраснел и мешает. Этот хук ловит обход
+ДО запуска команды: `--no-verify`, `commit -n`, `core.hooksPath`.
+Код 2 — вызов заблокирован, текст из stderr видит модель; 0 — пропуск.
+
+Ставится в settings.json:
+  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command",
+            "command": "python3 /путь/к/proverka-git-guard"}]}]}
+
+Это не замок: обойти можно скриптом или из другой программы. Настоящая защита —
+скан истории на стороне GitHub (.github/workflows/secrets.yml).
+"""
+import json, re, shlex, sys
+
+cmd = (json.load(sys.stdin).get("tool_input") or {}).get("command") or ""
+try:
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
+    lex.whitespace_split = True
+    слова = list(lex)
+except ValueError:          # кавычки не закрыты — разобрать нельзя, судим по сырому тексту
+    слова = cmd.split()
+
+def обход(части):
+    if "git" not in части:
+        return False
+    хвост = части[части.index("git") + 1:]
+    if any(с == "--no-verify" or "core.hooksPath" in с for с in хвост):
+        return True
+    под = next((с for с in хвост if not с.startswith("-") and "=" not in с), "")
+    if под == "commit":
+        return any(re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", с) for с in хвост)
+    return False
+
+часть = []
+for с in слова + [";"]:
+    if с in (";", "&&", "||", "|", "&"):
+        if обход(часть):
+            print("Заблокировано: обход хуков git (--no-verify, commit -n, core.hooksPath). "
+                  "Хук краснеет — чинить причину, не обходить.", file=sys.stderr)
+            sys.exit(2)
+        часть = []
+    else:
+        часть.append(с)
+sys.exit(0)
