@@ -43,6 +43,6 @@ jobs:
           if not match:
               raise SystemExit("::error::В последней строке нет итога selftest.")
           caught, total = map(int, match.groups())
-          if caught != total or total < 44:
-              raise SystemExit(f"::error::Поймано {caught} из {total}. Должны пройти все пробы, минимум 44.")
+          if caught != total or total < 100:
+              raise SystemExit(f"::error::Поймано {caught} из {total}. Должны пройти все пробы, минимум 100.")
           PY
