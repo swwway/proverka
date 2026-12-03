@@ -28,7 +28,11 @@ def обход(части):
     if "git" not in части:
         return False
     хвост = части[части.index("git") + 1:]
-    if any(с == "--no-verify" or "core.hooksPath" in с for с in хвост):
+    # core.hooksPath — только как ключ настройки (`-c core.hooksPath=…`,
+    # `git config core.hooksPath …`; ключи git без учёта регистра). Подстрока
+    # в любом слове ловила сообщение коммита, где эти слова просто названы, —
+    # 03.12 так встал коммит с описанием самого стража.
+    if any(с == "--no-verify" or с.lower().startswith("core.hookspath") for с in хвост):
         return True
     под = next((с for с in хвост if not с.startswith("-") and "=" not in с), "")
     if под == "commit":
