@@ -86,8 +86,10 @@ $ proverka check ~/projects/мой-проект
 git clone https://github.com/swwway/proverka.git
 cd proverka
 mkdir -p ~/.local/bin
-cp proverka proverka-hook-push proverka-klyuchi proverka-vosstanovlenie ~/.local/bin/
+cp proverka proverka-hook-push proverka-klyuchi proverka-vosstanovlenie proverka-git-guard ~/.local/bin/
 chmod +x ~/.local/bin/proverka*
+# свод правил для заслона на секреты (нужен gitleaks: brew install gitleaks или релиз с GitHub)
+mkdir -p ~/.config/gitleaks && ln -sfn "$PWD/gitleaks.toml" ~/.config/gitleaks/gitleaks.toml
 
 # если ~/.local/bin не в PATH:
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
@@ -187,8 +189,9 @@ proverka teeth ~/projects/мой-проект
 
 **5. Поставить турникет перед отправкой**
 
-Для поиска секретов хук ожидает `~/.local/bin/gitleaks` и ваш файл правил
-`~/.config/gitleaks/gitleaks.toml`. Без них хук останавливает отправку.
+Для поиска секретов хук ищет `gitleaks` в `~/.local/bin`, затем в `PATH`, и свод правил
+`~/.config/gitleaks/gitleaks.toml` — ссылку на `gitleaks.toml` из этого репозитория
+(см. «Установка»). Без них хук останавливает отправку.
 
 ```bash
 cd ~/projects/мой-проект
@@ -274,10 +277,32 @@ chmod +x .git/hooks/pre-push
 коммиты с помощью gitleaks. Если в отчёте есть находка, отправка остановится.
 Затем, если в проекте есть `КАЧЕСТВО.yml`, хук запускает `proverka gate`.
 Код `1` останавливает отправку, в том числе когда обязательный ярус турникета
-не удалось измерить.
+не удалось измерить. Прибор хук ищет в `~/.local/bin`, затем в `PATH`. Если
+проверки заведены, а прибора нет или он упал (любой код, кроме `0`, `1` и `2`),
+отправка тоже останавливается: сломанный прибор — не «проверено».
 Если все проверки проекта идут в CI, турникет можно выключить для одного
 хранилища: `git config --local proverka.turniket off`. Ключ живёт только в
 `.git/config` этой копии, а заслон на секреты работает и без турникета.
+
+**`proverka-git-guard` — обход хуков для Claude Code.** Заслон на отправке живёт
+у клиента, и `git push --no-verify` выключает его целиком. Этот хук PreToolUse
+останавливает `--no-verify`, `commit -n` и `core.hooksPath` до запуска команды;
+`-n` внутри сообщения коммита и `git log -n` не трогает. Ставится в
+`settings.json`: `"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks":
+[{"type": "command", "command": "python3 ~/.local/bin/proverka-git-guard"}]}]}`.
+Это не замок — скрипт или другая программа его обойдут.
+
+**Скан истории в CI** — `.github/workflows/secrets.yml`: gitleaks по всей
+истории со сводом `gitleaks.toml`. На стороне GitHub его не обойти. Другой
+репозиторий подключает его файлом `.github/workflows/secrets.yml`:
+
+```yaml
+name: secrets
+on: [push, pull_request]
+jobs:
+  secrets:
+    uses: swwway/proverka/.github/workflows/secrets.yml@main
+```
 
 ---
 

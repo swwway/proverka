@@ -23,7 +23,12 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 # Среди пропущенных были токен телеграм-бота, ключ Anthropic, ключ ElevenLabs
 # и строка подключения к базе с паролем внутри.
 # Поэтому свой свод правил тут обязателен, «из коробки» недостаточно.
+# Прибор — сначала ~/.local/bin, потом PATH: на сервере он лежит в /usr/local/bin,
+# у Homebrew — в /opt/homebrew/bin. Жёсткий путь на чужой раскладке молча
+# превращался в «нет прибора».
 gitleaks_bin=~/.local/bin/gitleaks
+[ -x "$gitleaks_bin" ] || gitleaks_bin="$(command -v gitleaks 2>/dev/null || echo ~/.local/bin/gitleaks)"
+# Свод правил — proverka/gitleaks.toml, ставится сюда ссылкой.
 gitleaks_cfg=~/.config/gitleaks/gitleaks.toml
 
 # Предел в 3 минуты: timeout — GNU, на Mac его нет (у Homebrew coreutils — gtimeout).
@@ -128,9 +133,20 @@ if [ "$(git -C "$root" config --local --get proverka.turniket 2>/dev/null)" = "o
   echo "турникет проверок выключен для этого хранилища (git config --local proverka.turniket off) — проверки в CI"
   exit 0
 fi
-bin=~/.local/bin/proverka
-[ -x "$bin" ] || { echo "турникет: прибора нет — пропускаю"; exit 0; }
 [ -f "$root/КАЧЕСТВО.yml" ] || exit 0   # проверка не заведена — не мешаем
+
+# Прибор — сначала ~/.local/bin, потом PATH. Раньше путь был один, а сервер
+# ставит прибор в /usr/local/bin: турникет отвечал «прибора нет — пропускаю»
+# и выпускал отправку при красном наборе (замер 03.12).
+bin=~/.local/bin/proverka
+[ -x "$bin" ] || bin="$(command -v proverka 2>/dev/null || true)"
+# ЗАКРЫТО ПРИ ПОЛОМКЕ, как и заслон на секреты: проверки здесь заведены, а
+# прибора нет — значит установка сломана, и «пропустить» значит не проверить.
+if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+  echo "🔴 турникет: проверки заведены (КАЧЕСТВО.yml), а прибора proverka нет ни в ~/.local/bin, ни в PATH — отправка остановлена"
+  echo "   Поставить прибор (README, «Установка») или для этого хранилища: git config --local proverka.turniket off"
+  exit 1
+fi
 
 "$bin" gate "$root"
 code=$?
@@ -138,7 +154,12 @@ if [ "$code" = "1" ]; then
   echo "❌ Отправка остановлена турникетом. Обойти осознанно: git push --no-verify"
   exit 1
 fi
+# 0 — зелено, 2 — не проверено (например, уехала одна документация). Любой
+# другой код — прибор упал сам (137 — убит, 127 — не запустился): это не
+# «проверено», и пропускать нельзя.
 if [ "$code" != "0" ] && [ "$code" != "2" ]; then
-  echo "⚠️ турникет ответил непонятно (код $code) — пропускаю, но это надо посмотреть"
+  echo "🔴 турникет ответил непонятно (код $code) — прибор упал, отправка остановлена"
+  echo "   Запустить руками: $bin gate \"$root\""
+  exit 1
 fi
 exit 0
