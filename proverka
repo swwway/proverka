@@ -3690,7 +3690,9 @@ def _порчи_спутников():
     if страж:
         случаи = [("git push --no-verify origin main", 2), ("git push origin main --no-verify", 2),
                   ("git -c core.hooksPath=/dev/null push", 2), ("cd x && git commit -an", 2),
-                  ('git commit -am "fix -n"', 0), ("git push origin main", 0), ("git log -n 5", 0)]
+                  ("git -c CORE.HOOKSPATH=/x push", 2),
+                  ('git commit -am "fix -n"', 0), ("git push origin main", 0), ("git log -n 5", 0),
+                  ('git commit -m "страж: core.hooksPath и --no-verify"', 0)]
         плохо = []
         for команда, ждали in случаи:
             р = subprocess.run([sys.executable, страж], capture_output=True, text=True, timeout=30,
