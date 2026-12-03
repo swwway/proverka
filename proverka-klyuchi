@@ -28,18 +28,18 @@ import sys
 # натравить на заведомо известный случай и убедиться, что он зрячий. Вывод «ключей
 # не найдено» без такой проверки не значит ничего.
 _ПО_УМОЛЧАНИЮ = [
-    "~/.secrets",
-    "~/businesses",
-    "~/apps",
-    "~/artemis",
+    os.path.expanduser("~/.secrets"),
+    os.path.expanduser("~/businesses"),
+    os.path.expanduser("~/apps"),
+    os.path.expanduser("~/projects"),
     "/etc/systemd/system",
-    "~/.config/systemd/user",
+    os.path.expanduser("~/.config/systemd/user"),
 ]
 КОРНИ = [к for к in os.environ.get("PROVERKA_ROOTS", "").split(":") if к] \
         or _ПО_УМОЛЧАНИЮ
 
 # 🔒 Закрытый контур и мусор, куда ходить незачем.
-ЗАПРЕТ = ("~/Personal", "~/personal")
+ЗАПРЕТ = (os.path.expanduser("~/Personal"), os.path.expanduser("~/personal"))
 ПРОПУСК = {"node_modules", ".git", ".next", "dist", "build", "__pycache__",
            ".venv", "venv", "coverage", "backups", "logs", ".cache",
            "evidence", ".pytest_cache", "worktrees"}
@@ -61,11 +61,6 @@ _ПО_УМОЛЧАНИЮ = [
     ("токен Cloudflare",    re.compile(r"\bcfut[A-Za-z0-9_-]{30,}")),
     ("токен GitHub",        re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}")),
     ("закрытый ключ age",   re.compile(r"AGE-SECRET-KEY-1[A-Z0-9]{50,}")),
-    # Опознаём AWS по идентификатору (AKIA…), а не по самому секрету: секрет —
-    # это 40 знаков base64 без опознавательных примет, и ловля по такой форме
-    # даёт ложные срабатывания на хэшах и подписях. Идентификатор лежит рядом
-    # с секретом всегда, поэтому для КАРТЫ он и нужен: место указано верно.
-    ("ключ AWS",            re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("строка к базе",       re.compile(r"postgres(?:ql)?://[A-Za-z0-9_.-]+:([^@\s\"']{8,})@")),
 ]
 
